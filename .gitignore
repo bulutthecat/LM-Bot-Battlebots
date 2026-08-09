@@ -32,7 +32,7 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 
-# training scratch (the checkpoint in models/ is committed on purpose --
-# it is what export_java.py turns into ClankerBot.java)
-train*.log
+# training scratch. *.log above already covers train.log; the checkpoint in
+# models/ is committed on purpose - it is what export_java.py turns into
+# ClankerBot.java
 runs/

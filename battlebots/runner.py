@@ -46,9 +46,6 @@ class MatchRunner:
         self.script_kind = np.zeros((batch, num_bots), np.int64)
         self._assign(np.ones(batch, bool))
 
-        # Per-round bookkeeping used for reporting.
-        self.round_reward = np.zeros((batch, num_bots), np.float32)
-
     # ------------------------------------------------------------------
     def _assign(self, mask: np.ndarray) -> None:
         idx = np.flatnonzero(mask)
@@ -60,9 +57,12 @@ class MatchRunner:
         if not self.use_pool:
             modes = np.where(modes == MODE_LEAGUE, MODE_TOURNAMENT, modes)
 
-        ctrl = np.empty((n, N), np.int64)
-
-        # tournament: exactly one learner, the rest stock arena bots.
+        # Tournament: exactly one learner against a nine-bot field.  The real
+        # arena fills every empty slot with a RandBot, but a field of nothing
+        # but RandBots teaches you nothing about opponents that aim, so the
+        # mix is deliberately weighted towards aggression: roughly 40% RandBot
+        # and 30% each Drone and hunter, with the RandBot share resampled per
+        # round.  The all-RandBot case is what evaluate.py reports separately.
         mix = r.random((n, 1))
         stock = np.where(r.random((n, N)) < 0.15 + 0.5 * mix, S_RAND,
                  np.where(r.random((n, N)) < 0.5, S_DRONE, S_HUNTER))
@@ -86,7 +86,6 @@ class MatchRunner:
         self.memory.reset(mask)
         self.scripts.reset(mask)
         self._assign(mask)
-        self.round_reward[mask] = 0.0
 
     # ------------------------------------------------------------------
     def observations(self) -> np.ndarray:
@@ -117,7 +116,6 @@ class MatchRunner:
 
         self.memory.update(actions)
         reward, died, over = self.arena.step(actions)
-        self.round_reward += reward
 
         agent_done = died | over[:, None]
         stats = self._collect_stats(over)

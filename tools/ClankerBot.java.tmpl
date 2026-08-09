@@ -21,8 +21,8 @@ import arena.Bullet;
  * told how to play. It was given the arena's own scoring rule as its reward
  * &mdash; five points a kill, a tenth of a point per second alive, and the
  * full round's survival points for being the last bot standing &mdash; and
- * roughly a hundred million frames of practice against the stock arena bots,
- * against hand-written aggressive bots, and against frozen copies of itself.
+ * @@TRAINING@@ of practice against the stock arena bots, against
+ * hand-written aggressive bots, and against frozen copies of itself.
  * Whatever it does, it does because that scored best.
  * <br><br>
  *
@@ -213,7 +213,20 @@ public class ClankerBot extends Bot {
     private final float[] obs = new float[OBS_DIM];
     private final float[] hid1 = new float[H1];
     private final float[] hid2 = new float[H2];
+    /** Network outputs (logits over the nine actions). */
     private final float[] out = new float[NA];
+    private final double[] prob = new double[NA];
+
+    /**
+     * Softmax temperature. 1.0 reproduces the distribution the policy was
+     * trained with; lower makes it greedier.
+     */
+    private static final double TEMPERATURE = 1.0;
+    /**
+     * Source of randomness for action sampling. This is an ordinary object,
+     * not a thread or a timer, so it is within the arena's rules.
+     */
+    private final java.util.Random rng = new java.util.Random();
 
     /** Other bots' centre x, live ones first then corpses. */
     private final double[] otherX = new double[MAX_OTHERS];
@@ -267,7 +280,7 @@ public class ClankerBot extends Bot {
             gatherBots(liveBots, deadBots);
             gatherBullets(bullets);
             buildObservation(me, shotOK);
-            action = loaded ? argmaxPolicy() : fallbackMove(me, shotOK);
+            action = loaded ? samplePolicy() : fallbackMove(me, shotOK);
         } catch (Exception e) {
             action = A_STAY;
         }
@@ -647,11 +660,46 @@ public class ClankerBot extends Bot {
     // ==================== network ====================
 
     /**
-     * Runs the policy network over {@link #obs} and returns the best action.
+     * Runs the policy network over {@link #obs} and picks an action.
+     *
+     * <p>The action is <i>sampled</i> from the network's distribution rather
+     * than taken greedily. That is not a hedge: this is an adversarial game,
+     * the policy was trained and scored as a distribution, and a bot whose
+     * next move is a pure function of the board is a bot the field can learn
+     * to walk into. Sampling scores substantially better than the greedy
+     * action in evaluation, which is the only argument that matters.</p>
      *
      * @return an action index in [0, NA)
      */
-    private int argmaxPolicy() {
+    private int samplePolicy() {
+        forward();
+        float best = out[0];
+        for (int j = 1; j < NA; j++) {
+            if (out[j] > best) {
+                best = out[j];
+            }
+        }
+        double sum = 0.0;
+        for (int j = 0; j < NA; j++) {
+            prob[j] = Math.exp((out[j] - best) / TEMPERATURE);
+            sum += prob[j];
+        }
+        double pick = rng.nextDouble() * sum;
+        double running = 0.0;
+        for (int j = 0; j < NA - 1; j++) {
+            running += prob[j];
+            if (pick < running) {
+                return j;
+            }
+        }
+        return NA - 1;
+    }
+
+    /**
+     * Evaluates the network over {@link #obs}, leaving the logits in
+     * {@link #out}.
+     */
+    private void forward() {
         for (int j = 0; j < H1; j++) {
             hid1[j] = B1[j];
         }
@@ -701,13 +749,6 @@ public class ClankerBot extends Bot {
                 out[j] += v * W3[base + j];
             }
         }
-        int best = 0;
-        for (int j = 1; j < NA; j++) {
-            if (out[j] > out[best]) {
-                best = j;
-            }
-        }
-        return best;
     }
 
     /**

@@ -61,8 +61,14 @@ def parse_args():
 
 
 @torch.no_grad()
-def evaluate(model, episodes: int = 64, seed: int = 12345, deterministic: bool = True):
-    """One learner against nine stock arena bots, scored the way the arena does."""
+def evaluate(model, episodes: int = 64, seed: int = 12345, deterministic: bool = False):
+    """One learner against a nine-bot field, scored the way the arena does.
+
+    The field is the same mix the ``tournament`` scenario draws -- mostly
+    RandBots and Drones with some hunters mixed in -- so it is harder than the
+    all-RandBot field the real arena builds.  ``evaluate.py`` breaks the
+    results down by field; this is just a training-time pulse.
+    """
     runner = MatchRunner(batch=episodes, seed=seed,
                          mode_probs=(1.0, 0.0, 0.0), use_pool=False)
     scores, kills, wins, survived = [], [], [], []
@@ -231,18 +237,23 @@ def main():
         print(line, flush=True)
 
         if iteration % args.eval_every == 0:
-            ev = evaluate(model)
-            history.append({"iteration": iteration, "steps": total_steps, **ev})
-            print(f"    eval vs stock arena bots: score {ev['score']:.2f} "
-                  f"kills {ev['kills']:.2f} survive {ev['survival_rate']:.2f} "
-                  f"win {ev['win_rate']:.2f}", flush=True)
+            ev = evaluate(model, deterministic=False)
+            greedy = evaluate(model, deterministic=True)
+            history.append({"iteration": iteration, "steps": total_steps,
+                            "sampled": ev, "greedy": greedy})
+            print(f"    eval, one bot vs a mixed stock field:"
+                  f"  sampled score {ev['score']:5.2f} win {ev['win_rate']:.2f}"
+                  f"  |  greedy score {greedy['score']:5.2f} "
+                  f"win {greedy['win_rate']:.2f}", flush=True)
             torch.save({"model": model.state_dict(), "iteration": iteration,
-                        "obs_dim": OBS_DIM, "history": history}, args.out)
+                        "steps": total_steps, "obs_dim": OBS_DIM,
+                        "history": history}, args.out)
 
-    ev = evaluate(model, episodes=128)
-    history.append({"iteration": iteration, "steps": total_steps, **ev})
+    ev = evaluate(model, episodes=128, deterministic=False)
+    history.append({"iteration": iteration, "steps": total_steps, "sampled": ev})
     torch.save({"model": model.state_dict(), "iteration": iteration,
-                "obs_dim": OBS_DIM, "history": history}, args.out)
+                "steps": total_steps, "obs_dim": OBS_DIM,
+                "history": history}, args.out)
     print(f"\nsaved {args.out}")
     print("final eval: " + json.dumps(ev, indent=2))
 

@@ -34,10 +34,12 @@ public final class ParityHarness {
 
         ClankerBot bot = new ClankerBot();
         Field fObs = ClankerBot.class.getDeclaredField("obs");
+        Field fOut = ClankerBot.class.getDeclaredField("out");
         Field fPrev = ClankerBot.class.getDeclaredField("prevAction");
         Field fSince = ClankerBot.class.getDeclaredField("framesSinceShot");
         Field fLoaded = ClankerBot.class.getDeclaredField("loaded");
         fObs.setAccessible(true);
+        fOut.setAccessible(true);
         fPrev.setAccessible(true);
         fSince.setAccessible(true);
         fLoaded.setAccessible(true);
@@ -49,6 +51,7 @@ public final class ParityHarness {
         double worstFeature = 0.0;
         int worstFeatureIndex = -1;
         int worstCase = -1;
+        double worstLogit = 0.0;
         int actionMismatches = 0;
         int firstMismatch = -1;
 
@@ -59,7 +62,7 @@ public final class ParityHarness {
             boolean shotOK = st.nextToken().equals("1");
             int prevAction = Integer.parseInt(st.nextToken());
             double framesSinceShot = Double.parseDouble(st.nextToken());
-            int expectedMove = Integer.parseInt(st.nextToken());
+            int expectedBest = Integer.parseInt(st.nextToken());
 
             BotInfo me = TestState.bot(meX, meY, 0, 9, false);
 
@@ -98,10 +101,18 @@ public final class ParityHarness {
             for (int i = 0; i < obsDim; i++) {
                 expectedObs[i] = Double.parseDouble(st.nextToken());
             }
+            st = new StringTokenizer(in.readLine());
+            double[] expectedLogits = new double[Integer.parseInt(st.nextToken())];
+            for (int i = 0; i < expectedLogits.length; i++) {
+                expectedLogits[i] = Double.parseDouble(st.nextToken());
+            }
 
             fPrev.setInt(bot, prevAction);
             fSince.setDouble(bot, framesSinceShot);
-            int move = bot.getMove(me, shotOK, live, dead, bullets);
+            // The bot samples its action, so compare the network's output
+            // rather than the draw: the observation and the logits are the
+            // whole of what the port has to get right.
+            bot.getMove(me, shotOK, live, dead, bullets);
 
             float[] got = (float[]) fObs.get(bot);
             for (int i = 0; i < obsDim; i++) {
@@ -112,7 +123,15 @@ public final class ParityHarness {
                     worstCase = c;
                 }
             }
-            if (move != expectedMove) {
+            float[] logits = (float[]) fOut.get(bot);
+            int best = 0;
+            for (int i = 0; i < logits.length; i++) {
+                worstLogit = Math.max(worstLogit, Math.abs(logits[i] - expectedLogits[i]));
+                if (logits[i] > logits[best]) {
+                    best = i;
+                }
+            }
+            if (best != expectedBest) {
                 actionMismatches++;
                 if (firstMismatch < 0) {
                     firstMismatch = c;
@@ -124,9 +143,11 @@ public final class ParityHarness {
         System.out.println("cases " + cases);
         System.out.println("max_feature_diff " + worstFeature
                 + " at feature " + worstFeatureIndex + " case " + worstCase);
-        System.out.println("action_mismatches " + actionMismatches
+        System.out.println("max_logit_diff " + worstLogit);
+        System.out.println("preferred_action_mismatches " + actionMismatches
                 + " first " + firstMismatch);
-        System.out.println((worstFeature < 1e-4 && actionMismatches == 0) ? "PASS" : "FAIL");
+        System.out.println((worstFeature < 1e-4 && worstLogit < 1e-3
+                && actionMismatches == 0) ? "PASS" : "FAIL");
         benchmark(bot);
     }
 

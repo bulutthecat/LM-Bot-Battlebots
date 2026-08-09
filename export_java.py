@@ -111,9 +111,15 @@ def main():
     packed_java = ",\n".join(f'        "{c}"' for c in chunks)
     macs = obs_dim * h1 + h1 * h2 + h2 * na
 
+    history = ckpt.get("history") or []
+    steps = ckpt.get("steps") or (history[-1].get("steps") if history else 0)
+    training = (f"{steps / 1e6:.0f} million frames" if steps >= 1e6
+                else f"{steps:,} frames")
+
     subs = {
         "ARCH": f"{obs_dim}-{h1}-{h2}-{na}",
         "MACS": f"{macs // 1000}k",
+        "TRAINING": training,
         "VERSION": datetime.date.today().isoformat(),
         "OBS_DIM": obs_dim, "H1": h1, "H2": h2, "NA": na,
         "PACKED": packed_java,

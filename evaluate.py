@@ -24,7 +24,7 @@ from battlebots.policy import ActorCritic
 from battlebots.runner import MatchRunner, LEARNER
 
 FIELDS = {
-    "9 RandBots (what the arena fills empty slots with)": [O.RANDBOT] * 9,
+    "9 RandBots (what the arena fills slots with)": [O.RANDBOT] * 9,
     "9 Drones": [O.DRONE] * 9,
     "9 aggressive hunters": [O.HUNTER] * 9,
     "mixed field (5 rand, 2 drone, 2 hunter)": [O.RANDBOT] * 5 + [O.DRONE] * 2 + [O.HUNTER] * 2,
@@ -40,12 +40,20 @@ class ScriptedSubject:
         return runner.scripts._hunter(runner.arena)
 
 
-class PolicySubject:
-    name = "trained policy"
+class RandomSubject:
+    """Floor to measure against: uniformly random legal moves."""
 
-    def __init__(self, model, deterministic=True):
+    name = "random moves (floor)"
+
+    def actions(self, runner):
+        return runner.rng.integers(0, C.NUM_ACTIONS, (runner.B, runner.N))
+
+
+class PolicySubject:
+    def __init__(self, model, deterministic=False):
         self.model = model
         self.deterministic = deterministic
+        self.name = "policy (greedy)" if deterministic else "policy (sampled, as shipped)"
 
     def actions(self, runner):
         obs = torch.from_numpy(runner.observations().reshape(-1, OBS_DIM))
@@ -106,9 +114,7 @@ def main():
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--checkpoint", default="models/clanker.pt")
     ap.add_argument("--rounds", type=int, default=200)
-    ap.add_argument("--stochastic", action="store_true",
-                    help="sample actions instead of taking the argmax")
-    ap.add_argument("--skip-baseline", action="store_true")
+    ap.add_argument("--skip-baselines", action="store_true")
     args = ap.parse_args()
 
     ckpt = torch.load(args.checkpoint, map_location="cpu", weights_only=False)
@@ -116,20 +122,24 @@ def main():
     model.load_state_dict(ckpt["model"])
     model.eval()
 
-    subjects = [PolicySubject(model, not args.stochastic)]
-    if not args.skip_baseline:
-        subjects.append(ScriptedSubject())
+    subjects = [PolicySubject(model, deterministic=False)]
+    if not args.skip_baselines:
+        subjects += [PolicySubject(model, deterministic=True),
+                     ScriptedSubject(), RandomSubject()]
 
-    header = f"{'field':52s} {'subject':30s} {'score':>7s} {'kills':>6s} {'alive':>6s} {'win':>6s}"
+    header = (f"{'field':46s} {'subject':30s} {'score':>7s} {'kills':>6s} "
+              f"{'alive':>6s} {'win':>6s}")
     print(header)
     print("-" * len(header))
     for field_name, kinds in FIELDS.items():
         for subject in subjects:
             r = run_field(subject, kinds, rounds=args.rounds)
-            print(f"{field_name:52s} {subject.name:30s} "
+            print(f"{field_name:46s} {subject.name:30s} "
                   f"{r['score']:7.2f} {r['kills']:6.2f} {r['survival']:6.2f} {r['win']:6.2f}")
-    print("\nscore = arena points; alive = fraction of rounds survived to the end;")
-    print("win = fraction of rounds finished top of the scoreboard (chance is 0.10).")
+        print()
+    print("score = arena points, averaged over rounds; alive = fraction of rounds")
+    print("survived to the end; win = fraction finished top of the scoreboard,")
+    print("where chance is 0.10.")
 
 
 if __name__ == "__main__":

@@ -71,7 +71,8 @@ def capture(actor, cases: int, batch: int, seed: int):
                 "dead": [(float(a.x[b, j]), float(a.y[b, j])) for j in dead],
                 "bullets": bullets,
                 "obs": obs[b, i].astype(np.float64),
-                "action": int(actions[b, i]) + 1,
+                "logits": logits[b * a.N + i].astype(np.float64),
+                "best": int(actions[b, i]),
             })
             if len(rows) >= cases:
                 break
@@ -89,7 +90,7 @@ def write_fixture(rows, path: str) -> None:
         fh.write(f"{len(rows)}\n{F.OBS_DIM}\n")
         for r in rows:
             fh.write(f"{r['me'][0]!r} {r['me'][1]!r} {int(r['shot_ok'])} "
-                     f"{r['prev_action']} {r['frames_since_shot']!r} {r['action']}\n")
+                     f"{r['prev_action']} {r['frames_since_shot']!r} {r['best']}\n")
             fh.write(str(len(r["live"])))
             for x, y, lm in r["live"]:
                 fh.write(f" {x!r} {y!r} {lm}")
@@ -103,6 +104,9 @@ def write_fixture(rows, path: str) -> None:
                 fh.write(f" {float(x)!r} {float(y)!r} {float(vx)!r} {float(vy)!r}")
             fh.write("\n")
             fh.write(" ".join(repr(float(v)) for v in r["obs"]))
+            fh.write("\n")
+            fh.write(str(len(r["logits"])) + " ")
+            fh.write(" ".join(repr(float(v)) for v in r["logits"]))
             fh.write("\n")
 
 

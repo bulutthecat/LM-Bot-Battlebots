@@ -31,8 +31,15 @@ rules that decide the architecture:
 
 So the network — 101 inputs, two hidden layers of 96, 9 outputs, about 20k
 weights — is stored as base64 inside the bot class and evaluated in a plain
-`float[]` loop. A whole round costs a small fraction of the CPU limit
-(`tools/parity_check.py` measures it and prints the number).
+`float[]` loop. Measured on a worst-case board (full field, every bullet slot
+in play), that is **6.7 µs per frame, or 0.9% of the CPU limit for a whole
+round**. `tools/parity_check.py` prints this number every time it runs.
+
+The bot **samples** its action from the network's distribution rather than
+taking the highest-scoring one. This is a competitive game: a bot whose next
+move is a pure function of the board is a bot the field can be tuned against,
+and the policy was trained and scored as a distribution in the first place.
+It is also simply worth more points — see the table below.
 
 ## The Python side
 
@@ -46,6 +53,7 @@ weights — is stored as base64 inside the bot class and evaluated in a plain
 | `battlebots/runner.py` | Decides who controls each of the ten slots each round |
 | `train.py` | Self-play PPO |
 | `evaluate.py` | Scores a checkpoint against several fields |
+| `watch.py` | Watches a round play out in the terminal |
 | `export_java.py` | Bakes a checkpoint into `ClankerBot.java` |
 | `tools/parity_check.py` | Replays captured states through the real Java class |
 
@@ -123,6 +131,7 @@ python3 -m venv venv
 ./venv/bin/python -m pytest tests/ -q          # arena + encoder tests
 ./venv/bin/python train.py --minutes 60        # or --steps N
 ./venv/bin/python evaluate.py                  # score it against several fields
+./venv/bin/python watch.py                     # watch a round in the terminal
 ./venv/bin/python export_java.py               # regenerate ClankerBot.java
 ./venv/bin/python tools/parity_check.py        # prove the Java matches, and time it
 ```
