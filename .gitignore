@@ -25,7 +25,14 @@ replay_pid*
 
 # python3 venv
 venv/
+.venv/
 
+# python build artefacts
+__pycache__/
+*.py[cod]
+.pytest_cache/
 
-# hypertuning logs
-# logs_hyper_tuning/
+# training scratch (the checkpoint in models/ is committed on purpose --
+# it is what export_java.py turns into ClankerBot.java)
+train*.log
+runs/

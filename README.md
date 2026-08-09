@@ -1,48 +1,192 @@
 # LM-Bot-Battlebots
-An LM solution to the common CompSci Battlebots challange, built using a mixture of Java and Python
 
-To get started, setup a virtual environment (recommended to be named `venv`):
-
-```$ python3 -m venv venv```
-
-Next, install requirements:
-
-```$ ./venv/bin/pip3 install -r requirements.txt```
-
-And finally the model training script:
-
-```$ ./venv/bin/python3 botv2.py```
-
-Training can only be run on Linux systems with CUDA drivers and a compatible CUDA GPU.
-If required, this can be bypassed by adding the `device='cpu'` flag in the botv2.py 
-
-This is tested and confirmed functional in Python 3.10, JVM 16.
-
-To run hyperparameter data-gathering, execute `tune_yperparams.sh` which will run through the following model parameters, and log standard tensorflow training data dumps in `./logs_hyper_tuning/`:
+A reinforcement-learning entry for the ICS4U BattleBots arena. The policy is
+trained in Python by self-play and then **compiled into a single Java file**,
+`BattlebotsStarterKit-main/bots/ClankerBot.java`, which is the only thing that
+ships to the arena. No server, no network, no threads, no downloads.
 
 ```
-max_grad_norm
-vf_coef
-ent_coef
-clip_range
-gae_lambda
-gamma
-linear_schedule (sensitivity/falloff)
+train.py ──► models/clanker.pt ──► export_java.py ──► bots/ClankerBot.java
+                                                            │
+                              tools/parity_check.py ────────┘  (proves the Java
+                                                                plays identically)
 ```
 
-The training script will iterate over those variables, results can be viewed in tensorboard:
+## Why it is built this way
+
+The arena is not a neutral referee for a machine-learning bot. It imposes
+rules that decide the architecture:
+
+* **`PROCESSOR_LIMIT` is 2 seconds of CPU per bot per round.** A round is
+  90 seconds at 30 fps, so the budget is about **740 microseconds per frame**
+  for everything a bot does: `getMove`, `getTeamName`, and `draw`. Go over and
+  the arena *overheats* you — your bot freezes in place, alive and shootable,
+  for the rest of the round. Anything that talks to another process per frame
+  is disqualified by arithmetic before the match starts.
+* **One class, one file, no inner classes, no threads, no timers.**
+* **The bot is given less than you would assume.** It gets its own position,
+  a boolean for whether a bullet slot is free, arrays of live and dead bots,
+  and every bullet in play. It does *not* get the clock, its own ammunition
+  count, its opponents' ammunition, or bullet ownership.
+
+So the network — 101 inputs, two hidden layers of 96, 9 outputs, about 20k
+weights — is stored as base64 inside the bot class and evaluated in a plain
+`float[]` loop. A whole round costs a small fraction of the CPU limit
+(`tools/parity_check.py` measures it and prints the number).
+
+## The Python side
+
+| File | What it is |
+| --- | --- |
+| `battlebots/constants.py` | Every number lifted from the Java arena |
+| `battlebots/arena.py` | The arena's mechanics, vectorised over many rounds at once |
+| `battlebots/features.py` | The 101-feature observation encoding |
+| `battlebots/opponents.py` | Ports of `RandBot` and `Drone`, plus a hand-written hunter |
+| `battlebots/policy.py` | Actor-critic network |
+| `battlebots/runner.py` | Decides who controls each of the ten slots each round |
+| `train.py` | Self-play PPO |
+| `evaluate.py` | Scores a checkpoint against several fields |
+| `export_java.py` | Bakes a checkpoint into `ClankerBot.java` |
+| `tools/parity_check.py` | Replays captured states through the real Java class |
+
+### Fidelity of the simulator
+
+The agent is trained against a re-implementation of `BattleBotArena`, so the
+re-implementation has to be right. `tests/test_arena.py` pins down the parts
+that matter:
+
+* bullets travel at **6** px/frame, and a newly fired bullet moves on the
+  frame it is created;
+* a bot has four bullet **slots**, not four rounds of ammunition — a slot is
+  tied up until its bullet leaves the arena or hits something, so a shot
+  across the arena costs a slot for ~167 frames;
+* **dead bots stay on the field** as tombstones that block movement and
+  absorb bullets, so the first thing on your firing line is often a corpse;
+* a bullet never hits its owner, and it is consumed by the **lowest-indexed**
+  bot it overlaps;
+* bots are processed in index order, so a bot can be blocked by a neighbour
+  that already moved this frame;
+* the last bot standing is paid survival points for the **whole** round, which
+  is why finishing the field off early is worth about as much as two kills.
+
+RandBot is ported including two details that change how a match plays out.
+Its re-roll interval is 30 frames, not the 30-90 the source looks like
+(`30+(int)Math.random()*60` parses as `30 + 0*60`). And it deliberately burns
+CPU: roughly seven in ten RandBots overheat partway through a round and spend
+the rest of it frozen in place as live, shootable obstacles.
+
+### What the bot sees
+
+`features.py` builds an egocentric vector out of the information the arena
+actually hands over:
+
+| Block | Size | Contents |
+| --- | --- | --- |
+| Self | 10 | position, room on each side, `shotOK`, frames since firing, head counts |
+| Previous action | 9 | one-hot of what it played last frame |
+| Incoming fire | 4 + 12 | per-direction threat level, then the two most imminent bullets in full |
+| Escape map | 5 | how dangerous stay/up/down/left/right are five frames from now |
+| Opponents | 36 | four nearest: relative vector, axis alignment, their last move, whether they are shooting at me |
+| Firing lines | 16 | per direction: is the first thing in the way alive, how far, wall distance, is the move blocked |
+| Tombstones | 9 | three nearest corpses |
+
+Bullet **velocity** is the important one. `Bullet.getXSpeed()` is right there
+in the API, and without it a bullet leaving you looks exactly like a bullet
+arriving. It is also what makes ownership information unnecessary: a bot's own
+bullet is always receding, because bullets are twice as fast as bots.
+
+### Training
+
+Self-play PPO. The reward is the arena's own scoring rule and nothing else —
+5 points a kill, 0.1 points per second alive, and the full round's survival
+points for being the last one standing. No shaping, no hand-written notion of
+"good play".
+
+Each round independently draws who sits in its ten slots:
+
+* **tournament** — one learner against nine stock arena bots, which is what
+  `BattleBotArena.fullReset()` actually builds;
+* **self-play** — all ten slots are the current policy;
+* **league** — a mix of the current policy, frozen snapshots of older
+  policies, and stock bots.
+
+Training on only the first gives a bot that beats RandBots and loses to
+anything that aims; training on only the second gives a bot tuned for
+opponents it will never meet.
+
+## Running it
+
+```bash
+python3 -m venv venv
+./venv/bin/pip install -r requirements.txt
+
+./venv/bin/python -m pytest tests/ -q          # arena + encoder tests
+./venv/bin/python train.py --minutes 60        # or --steps N
+./venv/bin/python evaluate.py                  # score it against several fields
+./venv/bin/python export_java.py               # regenerate ClankerBot.java
+./venv/bin/python tools/parity_check.py        # prove the Java matches, and time it
 ```
 
-$ source ./venv/bin/activate
+Training runs on CPU and needs no GPU. `--resume models/clanker.pt` continues
+an existing checkpoint; `--help` lists the PPO knobs.
 
-$ tensorboard --logdir ./logs_hyper_tuning/ --bind_all
+To play a match, compile and run the starter kit as usual:
 
+```bash
+cd BattlebotsStarterKit-main
+javac -d build arena/*.java bots/*.java
+java -cp build:. arena.BattleBotArena
 ```
 
-This agent uses Stable Baselines 3 implementation of the Proximal Policy Optimization algorithm. The core of the network is a MLP Policy, consisting of two seperate feed-forward neural networks:
+`ClankerBot` is already wired into `fullReset()`, and the remaining slots fill
+with stock arena bots.
 
-Actor (Policy network): Decides which actions to take at any given time. Had three hidden layers with 256, 512, 256 neurons.
+## The parity check
 
-Critic (Value network): Provides state estimation. Has two hidden layers with 256, 256 neurons.
+Porting a 101-feature encoder from numpy to Java is exactly the kind of thing
+that ends up 95% right and quietly loses matches. `tools/parity_check.py`
+captures thousands of real game states, records what Python computes for each,
+then compiles the starter kit together with `tools/java/ParityHarness.java` and
+replays the same states through the real `ClankerBot`, comparing **every
+feature** and the final action. Both sides do their arithmetic in double
+precision, which matters more than it sounds: in single precision two
+opponents can land at the same distance and the two implementations then
+disagree about which one fills a feature slot.
 
-In total the agent model consists of 3690 neurons, and is capable of reaching a mean reward of 9-10 on a good training run while displaying immergent behaviour.
+The same harness times `getMove` on a worst-case board and reports what
+fraction of `PROCESSOR_LIMIT` a full round would use.
+
+## What changed from the previous version
+
+The original entry trained a PPO agent with Stable-Baselines3 and served it to
+Java over HTTP from a Flask process that `ClankerBot` downloaded as a Windows
+executable and launched at class-load time. That could not work in a graded
+match, and the training had drifted from the game it was training for:
+
+* **The transport could not meet the CPU limit.** `getMove` is timed with
+  `System.nanoTime()` around the call, so the HTTP round trip counted against
+  the bot. At 2700 frames a round, even 1 ms per request is 2.7 seconds
+  against a 2 second budget — the bot overheats and freezes every round. It
+  also spawned a process and a shutdown-hook thread, which the arena's rules
+  forbid outright.
+* **The simulator disagreed with the arena.** Bullets moved at 5 instead of 6.
+  Ammunition was modelled as a count that refilled when a bullet expired,
+  rather than as occupied bullet slots. Dead bots vanished instead of becoming
+  tombstones. `RandBot`'s re-roll interval and its CPU-burning overheat
+  behaviour were both missed.
+* **The observation could not express the game.** Bot and bullet lists were
+  absolute coordinates in arbitrary order, padded with `-1.0` — which is a
+  legal normalised coordinate, the top-left corner. Bullet velocity was
+  dropped, so incoming and outgoing bullets were indistinguishable; the
+  two-frame stack that was supposed to recover it could not, because the list
+  order changed every frame. Opponent `getLastMove()` and the dead-bot array
+  went unused.
+* **The bridge disagreed with the training environment on top of that.**
+  `agent_ammo` was sent as 4-or-0 where training used a graded 0-4, and every
+  opponent's ammunition was reported as full because Java cannot see it.
+* The arena runs 10 bots; the model was trained for up to 16 and evaluated
+  with 16.
+
+Nothing from that pipeline survives. `webserver.py`, `botv2.py`, the
+hyperparameter sweep script and the old TensorBoard logs are gone, and
+`ClankerBot.java` is now a self-contained bot with the policy inside it.

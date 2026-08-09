@@ -1,5 +1,7 @@
-stable-baselines3
-stable-baselines3[extra]
-pygame
-tensorboard
-flask
+# Training and export. CPU-only is fine; the network is deliberately tiny.
+# For a smaller download:  pip install torch --index-url https://download.pytorch.org/whl/cpu
+numpy>=1.26
+torch>=2.0
+
+# Tests only.
+pytest>=8.0
