@@ -12,6 +12,39 @@ train.py ──► models/clanker.pt ──► export_java.py ──► bots/Cla
                                                                 plays identically)
 ```
 
+## Does it work
+
+One bot in the hot seat against a field of nine, 200 rounds per row, run to
+the arena's 90 second limit and scored with the arena's own rule. `win` is the
+fraction of rounds finished top of the scoreboard, where chance is 0.10.
+
+| Field | Subject | Score | Kills | Survives | Wins |
+| --- | --- | ---: | ---: | ---: | ---: |
+| **9 RandBots** (what the arena fills slots with) | **policy** | **29.50** | **4.12** | **0.98** | **0.92** |
+| | hand-written hunter | 14.44 | 2.30 | 0.24 | 0.33 |
+| | random moves | 12.62 | 1.68 | 0.39 | 0.29 |
+| **9 Drones** | **policy** | **25.24** | **3.29** | **0.97** | **0.91** |
+| | hand-written hunter | 8.53 | 1.39 | 0.09 | 0.15 |
+| | random moves | 7.97 | 0.96 | 0.26 | 0.11 |
+| **9 aggressive hunters** | **policy** | **21.87** | **2.66** | **0.95** | **0.95** |
+| | hand-written hunter | 6.04 | 1.02 | 0.07 | 0.12 |
+| | random moves | 4.26 | 0.61 | 0.11 | 0.15 |
+| **Mixed** (5 rand, 2 drone, 2 hunter) | **policy** | **26.05** | **3.44** | **0.98** | **0.88** |
+| | hand-written hunter | 9.24 | 1.51 | 0.11 | 0.17 |
+| | random moves | 8.93 | 1.20 | 0.25 | 0.17 |
+
+Reproduce with `python evaluate.py`. The random-moves row is there because it
+is a surprisingly high floor: RandBots burn their own CPU and most of them
+overheat and freeze partway through a round, so simply being unpredictable and
+still alive scores 12.6 against them. The bot has to clear that bar, not zero.
+
+These numbers are if anything conservative. The arena also awards
+`EFFICIENCY_BONUS * (PROCESSOR_LIMIT - thinkTime)`, worth about +2 to this bot
+and about 0 to a RandBot that overheated; the simulator does not model it.
+
+The checkpoint behind these numbers is 41.7M agent-steps (673 PPO iterations),
+about an hour on four CPU cores.
+
 ## Why it is built this way
 
 The arena is not a neutral referee for a machine-learning bot. It imposes
@@ -39,7 +72,9 @@ The bot **samples** its action from the network's distribution rather than
 taking the highest-scoring one. This is a competitive game: a bot whose next
 move is a pure function of the board is a bot the field can be tuned against,
 and the policy was trained and scored as a distribution in the first place.
-It is also simply worth more points — see the table below.
+It is also worth slightly more points on three of the four fields above, and
+it was worth a great deal more earlier in training, when the greedy policy
+collapsed to standing still 61% of the time.
 
 ## The Python side
 
@@ -162,8 +197,19 @@ precision, which matters more than it sounds: in single precision two
 opponents can land at the same distance and the two implementations then
 disagree about which one fills a feature slot.
 
-The same harness times `getMove` on a worst-case board and reports what
-fraction of `PROCESSOR_LIMIT` a full round would use.
+On the shipped bot, over 20,000 captured states:
+
+```
+max_feature_diff 0.0
+max_logit_diff 5.7e-06
+preferred_action_mismatches 0
+cpu 6.9 us/frame, 0.019 s per 2700-frame round, 0.9% of the 2.0 s limit
+```
+
+The feature vectors are bit-identical and the network outputs agree to within
+float rounding, so the Java bot is the trained policy rather than an
+approximation of it. The same harness times `getMove` on a worst-case board,
+which is where that last line comes from.
 
 ## What changed from the previous version
 
